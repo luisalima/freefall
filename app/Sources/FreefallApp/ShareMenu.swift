@@ -44,7 +44,7 @@ struct ShareMenu: View {
             }
             if WindowPicker.isAvailable {
                 Button(PickWindowButton.title) {
-                    picker.presentFromPopover(close: close) { [weak state] in state?.sharePickedApp($0) }
+                    picker.presentFromPopover(close: close) { [weak state] in state?.sharePickedApp($0, window: $1) }
                 }
                     .accessibilityLabel(PickWindowButton.label).accessibilityHint(PickWindowButton.hint)
             }

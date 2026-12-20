@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The capture setting. `screen` (the default) streams the whole display the
@@ -48,15 +49,19 @@ public enum CaptureSource: String, Equatable, Sendable {
         }
     }
 
-    /// One window as ScreenCaptureKit lists it.
+    /// One window as ScreenCaptureKit lists it (frame in Quartz global points).
     public struct Window: Equatable, Sendable {
         public var pid: Int32
         public var onScreen: Bool
         public var layer: Int
-        public init(pid: Int32, onScreen: Bool, layer: Int) {
+        public var id: UInt32
+        public var frame: CGRect
+        public init(pid: Int32, onScreen: Bool, layer: Int, id: UInt32 = 0, frame: CGRect = .zero) {
             self.pid = pid
             self.onScreen = onScreen
             self.layer = layer
+            self.id = id
+            self.frame = frame
         }
     }
 
@@ -65,6 +70,20 @@ public enum CaptureSource: String, Equatable, Sendable {
     /// screen. Off-screen windows would capture as black at best.
     public static func capturable(pid: Int32, windows: [Window]) -> Bool {
         windows.contains { $0.pid == pid && $0.onScreen && $0.layer == 0 }
+    }
+
+    /// The display to capture the target on: the one that holds the window
+    /// the user picked ("Pick a window…"), while that window is still one of
+    /// the target's normal windows on screen; otherwise the one that holds
+    /// the target's first such window, as for an app chosen from the list. A
+    /// window is on the display that holds its centre. Nil when none does.
+    public static func targetDisplay(pid: Int32, picked: UInt32?, windows: [Window], displays: [(id: UInt32, frame: CGRect)]) -> UInt32? {
+        let shown = windows.filter { $0.pid == pid && $0.onScreen && $0.layer == 0 }
+        func holding(_ w: Window) -> UInt32? {
+            displays.first { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }?.id
+        }
+        if let picked, let w = shown.first(where: { $0.id == picked }), let d = holding(w) { return d }
+        return shown.first.flatMap(holding)
     }
 
     /// The crop around the target's windows (the same windows the mask

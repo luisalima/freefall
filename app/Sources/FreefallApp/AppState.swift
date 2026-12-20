@@ -192,7 +192,23 @@ final class AppState: ObservableObject {
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
-    @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
+    @Published var privateApp: String {
+        didSet {
+            defaults.set(privateApp, forKey: "privateApp")
+            if let w = privateWindow, w.app != privateApp { privateWindow = nil }  // picked for another app
+            captureChanged(oldValue != privateApp && captureMode == .app)
+        }
+    }
+    /// The window "Pick a window…" was clicked on, with the app value stored
+    /// for it: Private mode captures the display that holds that window. Nil
+    /// for an app chosen from the list; dropped when another app is chosen.
+    var privateWindow: PickedWindow? {
+        didSet { defaults.set(privateWindow.map { ["app": $0.app, "id": Int($0.id)] as [String: Any] }, forKey: "privateWindow") }
+    }
+    struct PickedWindow: Equatable {
+        var app: String
+        var id: CGWindowID
+    }
     /// The companies the user accepted in the disclosure (what Freefall
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
@@ -403,7 +419,12 @@ final class AppState: ObservableObject {
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
-        privateApp = d.string(forKey: "privateApp") ?? ""
+        let app = d.string(forKey: "privateApp") ?? ""
+        privateApp = app
+        let window = d.dictionary(forKey: "privateWindow")
+        if window?["app"] as? String == app, let id = (window?["id"] as? Int).flatMap(CGWindowID.init(exactly:)) {
+            privateWindow = PickedWindow(app: app, id: id)
+        }
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
@@ -524,11 +545,17 @@ final class AppState: ObservableObject {
 
     /// "Pick a window…" and the popover's Share menu: share this app in
     /// Private mode. `value` is what the app list stores for it (for a picked
-    /// window, PrivateAppPick).
-    func sharePickedApp(_ value: String) {
+    /// window, PrivateAppPick); `window` is the window clicked, nil for an app
+    /// from the list.
+    func sharePickedApp(_ value: String, window: CGWindowID? = nil) {
         guard !value.isEmpty else { return }
+        let picked = window.map { PickedWindow(app: value, id: $0) }
+        // Another window of the app already shared: nothing below reconnects.
+        let windowOnly = captureMode == .app && privateApp == value && privateWindow != picked
+        privateWindow = picked  // first, so a reconnect below captures on its display
         privateApp = value
         captureMode = .app
+        captureChanged(windowOnly)
     }
 
     /// The popover's Share menu, closed.
@@ -746,6 +773,7 @@ final class AppState: ObservableObject {
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
+        cfg.capture.targetWindow = captureMode == .app ? privateWindow?.id : nil
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted

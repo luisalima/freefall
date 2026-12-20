@@ -47,6 +47,9 @@ public struct CaptureOptions: Sendable {
     /// The app input is aimed at (name, bundle id or pid). In `app` mode
     /// only its windows are captured, at their screen positions.
     public var targetApp: String?
+    /// The window the user clicked in Private mode's window picker: capture
+    /// the display that holds it. Nil for an app chosen from the list.
+    public var targetWindow: CGWindowID?
     /// Private mode with a target app: mask, crop and bind to its process.
     public var guardsFrames: Bool { mode.guardsFrames(targetApp: targetApp) }
     /// How long a just-launched target app gets to appear on screen.
@@ -102,11 +105,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The target's SCRunningApplication, matched by pid, when that process
     /// has a normal window on screen (all of its windows are searched).
     static func capturableApp(pid: pid_t, in content: SCShareableContent) -> SCRunningApplication? {
-        let wins = content.windows.compactMap { w in
-            w.owningApplication.map { CaptureSource.Window(pid: $0.processID, onScreen: w.isOnScreen, layer: w.windowLayer) }
-        }
-        guard CaptureSource.capturable(pid: pid, windows: wins) else { return nil }
+        guard CaptureSource.capturable(pid: pid, windows: windows(in: content)) else { return nil }
         return content.applications.first { $0.processID == pid }
+    }
+
+    /// Every window with an owning app, in ScreenCaptureKit's order.
+    static func windows(in content: SCShareableContent) -> [CaptureSource.Window] {
+        content.windows.compactMap { w in
+            w.owningApplication.map {
+                CaptureSource.Window(pid: $0.processID, onScreen: w.isOnScreen, layer: w.windowLayer, id: w.windowID, frame: w.frame)
+            }
+        }
     }
 
     public func start() async throws {
@@ -134,13 +143,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 ?? "Private mode needs an app to share; not capturing anything"
             throw NSError(domain: "Freefall", code: 2, userInfo: [NSLocalizedDescriptionKey: why])
         }
-        // With a target app, capture the display that holds its first
-        // on-screen window (it may live on a secondary display).
+        // With a target app, capture the display that holds the window the
+        // user picked, or else its first on-screen window (it may live on a
+        // secondary display).
         var displayID = options.displayID
-        if let app = targetApp, let w = content.windows.first(where: {
-            $0.owningApplication?.processID == app.processID && $0.isOnScreen && $0.windowLayer == 0
-        }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
-            displayID = d.displayID
+        if let app = targetApp, let d = CaptureSource.targetDisplay(
+            pid: app.processID, picked: options.targetWindow, windows: Self.windows(in: content),
+            displays: content.displays.map { (id: $0.displayID, frame: $0.frame) }) {
+            displayID = d
         }
         guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
             throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])

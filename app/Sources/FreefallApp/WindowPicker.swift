@@ -7,13 +7,14 @@ import SwiftUI
 
 /// Private mode's "Pick a window…": the system picker (the one video calls
 /// use), asked only which window the user means. The filter it returns is
-/// read for the window's owning app and then dropped; capture still builds
-/// its own filter from the stored app, as it does for the app list.
+/// read for the window and its owning app and then dropped; capture still
+/// builds its own filter from the stored app, as it does for the app list,
+/// on the display that holds the picked window.
 @MainActor
 final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObserver {
     /// Why the last pick could not be used, for the alert.
     @Published var note: String?
-    private var onPick: ((String) -> Void)?
+    private var onPick: ((String, CGWindowID?) -> Void)?
 
     /// The popover's picker. The popover closes when the system picker opens,
     /// so this one outlives it: the pick still lands, and a pick that cannot
@@ -30,7 +31,7 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
     /// So the popover is closed first (`close`), Freefall is made the active
     /// app as it is behind a Settings window, and the picker is shown once
     /// the menu and the popover are gone.
-    func presentFromPopover(close: () -> Void, onPick: @escaping (String) -> Void) {
+    func presentFromPopover(close: () -> Void, onPick: @escaping (String, CGWindowID?) -> Void) {
         note = nil
         Self.log.notice("popover: Pick a window chosen; closing the popover first")
         close()
@@ -51,8 +52,9 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
     }
 
     /// Shows the picker. `onPick` gets the value to store for the picked
-    /// window's app. Cancelling calls nothing.
-    func present(onPick: @escaping (String) -> Void) {
+    /// window's app, and the window (nil when a whole app was picked).
+    /// Cancelling calls nothing.
+    func present(onPick: @escaping (String, CGWindowID?) -> Void) {
         self.onPick = onPick
         let picker = SCContentSharingPicker.shared
         var config = SCContentSharingPickerConfiguration()
@@ -67,7 +69,7 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
         picker.present()
     }
 
-    private func finish(_ picked: PrivateAppPick.Picked?, failure: String? = nil) {
+    private func finish(_ picked: PrivateAppPick.Picked?, window: CGWindowID? = nil, failure: String? = nil) {
         let picker = SCContentSharingPicker.shared
         picker.remove(self)
         picker.isActive = false
@@ -90,7 +92,7 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
         let own = ProcessInfo.processInfo.processIdentifier
         if let value = PrivateAppPick.stored(picked, ownPID: own, resolve: { Apps.find($0)?.processIdentifier }) {
             Self.log.notice("finish: pid \(picked.pid) stored, handler \(done != nil)")
-            done?(value)
+            done?(value, window)
         } else {
             Self.log.notice("finish: pid \(picked.pid) cannot be shared (own pid \(own))")
             note = "Pick a window from another app, or choose the app from the list."
@@ -99,13 +101,15 @@ final class WindowPicker: NSObject, ObservableObject, SCContentSharingPickerObse
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         var picked: PrivateAppPick.Picked?
+        var window: CGWindowID?
         if #available(macOS 15.2, *),
            let app = filter.includedWindows.first?.owningApplication ?? filter.includedApplications.first {
             picked = .init(pid: app.processID, name: app.applicationName, bundleID: app.bundleIdentifier)
+            window = filter.includedWindows.first?.windowID
         }
         let failure = picked == nil ? "Freefall could not tell which window that was. Choose the app from the list." : nil
-        Self.log.notice("didUpdate: pid \(picked?.pid ?? -1)")
-        Task { @MainActor in self.finish(picked, failure: failure) }
+        Self.log.notice("didUpdate: pid \(picked?.pid ?? -1), window \(window != nil)")
+        Task { @MainActor in self.finish(picked, window: window, failure: failure) }
     }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
@@ -133,7 +137,7 @@ struct PickWindowButton: View {
 
     var body: some View {
         Button(Self.title) {
-            picker.present { state.sharePickedApp($0) }
+            picker.present { state.sharePickedApp($0, window: $1) }
         }
         .alert("Freefall can't share that window", isPresented: Binding(get: { picker.note != nil }, set: { if !$0 { picker.note = nil } })) {
             Button("OK") { picker.note = nil }

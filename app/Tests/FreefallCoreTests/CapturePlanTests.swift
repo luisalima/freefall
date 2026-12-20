@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import FreefallCore
 
@@ -68,6 +69,54 @@ import Testing
         // Searching all windows: an on-screen normal window anywhere in the list counts.
         let ok = offSpace + overlay + [CaptureSource.Window(pid: target, onScreen: true, layer: 0)]
         #expect(CaptureSource.capturable(pid: target, windows: ok))
+    }
+
+    /// Two displays side by side, the app with a window on each.
+    static let displays = [(id: UInt32(1), frame: CGRect(x: 0, y: 0, width: 1512, height: 982)),
+                           (id: UInt32(2), frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080))]
+    static let onFirst = CaptureSource.Window(pid: 501, onScreen: true, layer: 0, id: 10, frame: CGRect(x: 100, y: 100, width: 800, height: 600))
+    static let onSecond = CaptureSource.Window(pid: 501, onScreen: true, layer: 0, id: 11, frame: CGRect(x: 1800, y: 100, width: 800, height: 600))
+
+    static func display(picked: UInt32?, _ windows: [CaptureSource.Window]) -> UInt32? {
+        CaptureSource.targetDisplay(pid: 501, picked: picked, windows: windows, displays: displays)
+    }
+
+    /// A window picked on the second display shares the second display. An
+    /// app from the list (nothing picked) keeps the display of its first window.
+    @Test func aPickedWindowChoosesTheDisplayThatHoldsIt() {
+        let both = [Self.onFirst, Self.onSecond]
+        #expect(Self.display(picked: nil, both) == 1)
+        #expect(Self.display(picked: 11, both) == 2)
+        #expect(Self.display(picked: 10, both) == 1)
+        // Both windows swapped displays since the pick: capture follows the
+        // picked window, where the list's rule would take the first one's.
+        var first = Self.onFirst
+        first.frame.origin.x = 2000
+        var picked = Self.onSecond
+        picked.frame.origin.x = 300
+        #expect(Self.display(picked: 11, [first, picked]) == 1)
+        #expect(Self.display(picked: nil, [first, picked]) == 2)
+    }
+
+    /// The picked window cannot be used: the app list's rule (its first
+    /// window), never a failed session.
+    @Test func aPickedWindowThatIsGoneFallsBackToTheFirstWindow() {
+        #expect(Self.display(picked: 11, [Self.onFirst]) == 1)  // closed
+        var hidden = Self.onSecond
+        hidden.onScreen = false  // minimised, or on another Space
+        #expect(Self.display(picked: 11, [Self.onFirst, hidden]) == 1)
+        var panel = Self.onSecond
+        panel.layer = 3  // not a normal window
+        #expect(Self.display(picked: 11, [Self.onFirst, panel]) == 1)
+        var reused = Self.onSecond
+        reused.pid = 777  // the id now names another process's window
+        #expect(Self.display(picked: 11, [Self.onFirst, reused]) == 1)
+        var off = Self.onSecond
+        off.frame.origin = CGPoint(x: 9000, y: 0)  // centre on no display
+        #expect(Self.display(picked: 11, [Self.onFirst, off]) == 1)
+        // No window of the app on screen: nil, and capture keeps its default.
+        #expect(Self.display(picked: 11, [hidden]) == nil)
+        #expect(Self.display(picked: nil, []) == nil)
     }
 
     @Test func captureStopsWhenTheBoundProcessExitsOrItsPidIsReused() {

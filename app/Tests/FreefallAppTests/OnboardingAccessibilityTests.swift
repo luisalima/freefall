@@ -170,6 +170,32 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(SettingsView.appChoices(state.privateApp).contains("Notes"))  // the list shows the pick
 }
 
+/// The picked window is kept with the app it was picked for, and saved like
+/// the app, so capture uses the display that holds it. Choosing an app from
+/// a list drops it: capture then uses the app's first window, as before.
+@MainActor
+@Test func aPickedWindowIsKeptOnlyForItsApp() {
+    let suite = "ai.freefall.app.picked-window-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.sharePickedApp("Notes", window: 42)
+    #expect(state.captureMode == .app && state.privateApp == "Notes")
+    #expect(state.privateWindow == AppState.PickedWindow(app: "Notes", id: 42))
+    #expect(AppState(store: store).privateWindow == state.privateWindow)  // after a relaunch
+    state.sharePickedApp("Notes")  // the same app from the Share menu's list
+    #expect(state.privateWindow == nil)
+    state.sharePickedApp("Notes", window: 42)
+    state.privateApp = "TextEdit"  // another app from Settings' list
+    #expect(state.privateWindow == nil)
+    state.privateApp = "Notes"  // and back: still the list's rule
+    #expect(state.privateWindow == nil && AppState(store: store).privateWindow == nil)
+    state.sharePickedApp("Notes", window: 42)
+    store.set("Safari", forKey: "privateApp")  // changed by a build that does not know the window
+    #expect(AppState(store: store).privateWindow == nil)
+}
+
 // MARK: - The popover's Share menu
 
 @MainActor
